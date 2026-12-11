@@ -3,6 +3,9 @@ __pycache__/
 build/
 dist/
 outputs/
+downloads/
+bin/
+*.mkv
 .env
 .env.*
 *.mp3
