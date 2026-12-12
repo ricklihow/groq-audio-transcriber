@@ -90,7 +90,10 @@ def limit_info(error, key, model):
 
 class RateLimitController:
     def __init__(self,events=None,cancel=None,folder=None,max_retries=5,max_single_wait=300,
-                 max_total_wait=600,clock=None,wait=None):
+                 max_total_wait=600,clock=None,wait=None,usage_mode=None):
+        from usage_modes import USAGE_MODES, DEFAULT_USAGE
+        self.usage_mode = usage_mode or DEFAULT_USAGE
+        self.policy = USAGE_MODES[self.usage_mode]
         self.events,self.cancel,self.folder=events,cancel,folder
         self.max_retries,self.max_single_wait,self.max_total_wait=max_retries,max_single_wait,max_total_wait
         self.total_wait=0
@@ -134,7 +137,7 @@ class RateLimitController:
             if remaining<=0:
                 break
             n=math.ceil(remaining)
-            self.emit(f'節省 token 模式｜預先節流 {n//60:02d}:{n%60:02d}，下一批預估預算 {estimate} tokens；等待後自動繼續。可取消。')
+            self.emit(f'{self.usage_mode}｜預先節流 {n//60:02d}:{n%60:02d}，下一批預估預算 {estimate} tokens；等待後自動繼續。可取消。')
             self.wait(min(1,remaining))
         check_cancel(self.cancel)
 
@@ -158,7 +161,7 @@ class RateLimitController:
                 limit=8000
             # Target 70% of reported TPM; fallback 8000 is conservative for the
             # original free-account test, not a provider-wide guarantee.
-            self.not_before[model]=self.clock()+max(2,max(0,total-cached)*60/(limit*.7))
+            self.not_before[model]=self.clock()+max(2,max(0,total-cached)*60/(limit*self.policy['fraction']))
             summary=self.efficiency.setdefault(model,{'new_requests':0,'prompt_tokens':0,
                 'completion_tokens':0,'reasoning_tokens':0,'cached_tokens':0})
             summary['new_requests']+=1
@@ -170,7 +173,8 @@ class RateLimitController:
             if self.folder:
                 try:
                     save_json(self.folder/'token_efficiency.json',{'scope':'new successful requests in this run only',
-                        'reasoning_effort':'low','tpm_target_fraction':.7,'models':self.efficiency})
+                        'usage_mode':self.usage_mode, 'reasoning_effort':self.policy['reasoning'],
+                        'tpm_target_fraction':self.policy['fraction'],'models':self.efficiency})
                 except OSError:
                     pass
         if not values:

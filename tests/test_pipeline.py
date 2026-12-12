@@ -1,5 +1,6 @@
 import json
 import queue
+import re
 import tempfile
 import threading
 import unittest
@@ -11,6 +12,53 @@ import media_pipeline as media
 
 
 class PipelineTests(unittest.TestCase):
+    def test_five_languages_and_correct_request_language(self):
+        self.assertEqual([v[2] for v in app.PROFILES.values()],['zh','en','ja','ko','es'])
+        self.assertFalse(any('義大利' in mode for mode in app.PROFILES))
+        with tempfile.TemporaryDirectory() as folder:
+            source=Path(folder)/'sample.mp3'; source.write_bytes(b'fake')
+            for mode,(_,context,language) in app.PROFILES.items():
+                with self.subTest(language=language),patch.object(app,'request',return_value={}) as request:
+                    app.transcribe(source,'fake','whisper-large-v3',mode)
+                    self.assertIn(('name="language"\r\n\r\n'+language+'\r\n').encode(),request.call_args.args[2])
+                    self.assertEqual(context,'')
+                if language!='zh':
+                    payload,_=app.revision_payload([{'id':0,'text':'sample'}],mode)
+                    name={'en':'English','ja':'Japanese','ko':'Korean','es':'Spanish'}[language]
+                    self.assertIn('Translate '+name,payload['messages'][0]['content'])
+
+    def test_original_and_bilingual_same_timestamps_using_existing_cache(self):
+        for mode in ('韓文：原文＋繁中翻譯','西班牙文：原文＋繁中翻譯'):
+            with self.subTest(mode=mode),tempfile.TemporaryDirectory() as folder,patch.object(app,'BASE',Path(folder)):
+                audio=Path(folder)/'sample.mp3';audio.write_bytes(b'fake')
+                digest=media.file_digest(audio)
+                output=Path(str(app.output_directory(audio,digest,'whisper-large-v3',mode))+'-'+media.PIPELINE)
+                output.mkdir(parents=True)
+                segments=[{'id':0,'start':65.25,'end':69.5,'text':'원문 原文'},
+                          {'id':1,'start':601.125,'end':605.875,'text':'Hola, mundo.'}]
+                transcription={'duration':610,'text':'raw joined text','segments':segments}
+                app.save_json(output/'transcription.json',transcription)
+                app.save_json(output/'revision_batch_000.json',{'segments':[
+                    {'id':0,'text':'第一段譯文','uncertain':''},{'id':1,'text':'第二段譯文','uncertain':''}],'usage':{}})
+                before=(output/'transcription.json').read_bytes()
+                events=queue.Queue()
+                with patch.object(app,'request',side_effect=AssertionError('Cached job must not call API')):
+                    app.run_job(audio,'fake',events,'whisper-large-v3',mode)
+                self.assertEqual(list(events.queue)[-1][0],'done')
+                original=(output/'original.txt').read_text(encoding='utf-8')
+                bilingual=(output/'bilingual.txt').read_text(encoding='utf-8')
+                stamps=lambda text:re.findall(r'^\[[^\]]+\]',text,re.M)
+                self.assertEqual(stamps(original),['[65.25–69.50 秒]','[601.12–605.88 秒]'])
+                self.assertEqual(stamps(original),stamps(bilingual))
+                self.assertIn(segments[0]['text'],original)
+                self.assertIn(segments[1]['text'],original)
+                self.assertEqual((output/'transcription.json').read_bytes(),before)
+
+    def test_missing_timestamps_are_not_invented(self):
+        with self.assertRaises(RuntimeError): app.original_transcript({'text':'raw','duration':3})
+        for start,end in ((None,3),(-1,3),(3,2),(float('nan'),4)):
+            with self.assertRaises(RuntimeError): app.segment_stamp({'start':start,'end':end})
+
     def test_economy_payload_keeps_strict_ids_and_uses_low_reasoning(self):
         source=[{'id':i,'text':'これは翻訳テストです。'} for i in range(20)]
         payload,estimate=app.revision_payload(source,'日文：原文＋繁中翻譯')
