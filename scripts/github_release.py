@@ -1,4 +1,4 @@
-"""Publish a requested private GitHub prerelease with existing Git credentials.
+"""Publish an explicitly authorized GitHub prerelease with existing Git credentials.
 
 Never print credentials; only explicit asset paths are uploaded. Draft first,
 verify asset sizes/SHA-256, then publish. Existing assets are never overwritten.
@@ -21,6 +21,7 @@ def main():
     parser.add_argument('--title',required=True)
     parser.add_argument('--notes',required=True,type=Path)
     parser.add_argument('--asset',action='append',required=True,help='LOCAL_PATH=REMOTE_NAME')
+    parser.add_argument('--allow-public',action='store_true',help='Explicit authorization to publish to a public repository')
     args=parser.parse_args()
     commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
     if subprocess.check_output(['git','status','--porcelain','--untracked-files=no'],text=True).strip():
@@ -40,7 +41,7 @@ def main():
             return json.load(response)
     base='https://api.github.com/repos/'+args.repo
     repo=api(base)
-    if not repo['private']: raise RuntimeError('Expected private repository')
+    if not repo['private'] and not args.allow_public: raise RuntimeError('Public repository requires explicit --allow-public authorization')
     remote=api(base+'/git/ref/heads/main')['object']['sha']
     if remote!=commit: raise RuntimeError('Remote main does not match local HEAD')
     try:

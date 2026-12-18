@@ -22,7 +22,7 @@ for name,url in {
 build_info=subprocess.check_output([str(package/'bin/ffmpeg.exe'),'-buildconf'],stderr=subprocess.STDOUT)
 (notices/'FFmpeg-build-configuration.txt').write_bytes(build_info)
 manifest=json.loads((notices/'manifest.json').read_text(encoding='utf-8'))
-manifest['purpose']='Private GitHub prerelease testing; third-party licenses apply'
+manifest['purpose']='GitHub prerelease testing; third-party licenses apply'
 (notices/'manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
 shutil.copy2(root/'THIRD_PARTY.md',package/'THIRD_PARTY.md')
 shutil.copy2(root/'V02_LOCAL_TEST.md',package/'READ_ME.md')

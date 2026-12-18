@@ -12,6 +12,7 @@ def main():
     parser.add_argument('--keep',required=True)
     parser.add_argument('--zip',required=True,type=Path)
     parser.add_argument('--apply',action='store_true')
+    parser.add_argument('--allow-public',action='store_true')
     args=parser.parse_args()
     credential=subprocess.run(['git','credential','fill'],input='protocol=https\nhost=github.com\n\n',capture_output=True,text=True,check=True)
     token=dict(line.split('=',1) for line in credential.stdout.splitlines() if '=' in line)['password']
@@ -22,7 +23,7 @@ def main():
         with urllib.request.urlopen(request,timeout=90) as response:
             data=response.read()
             return json.loads(data) if data else None
-    if not api('')['private']: raise RuntimeError('Expected private repository')
+    if not api('')['private'] and not args.allow_public: raise RuntimeError('Public repository requires explicit authorization')
     keep=api('/releases/tags/'+args.keep)
     if keep['draft']: raise RuntimeError('Retained release must be published')
     expected='GroqAudio-'+args.keep+'-windows-x64.zip'

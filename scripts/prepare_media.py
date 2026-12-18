@@ -38,7 +38,7 @@ def main():
         shutil.copy2(source, BIN/(name+'.exe'))
     (NOTICES/'node-LICENSE.txt').write_bytes(fetch('https://raw.githubusercontent.com/nodejs/node/v24.22.1/LICENSE'))
     (NOTICES/'GPL-3.0.txt').write_bytes(fetch('https://raw.githubusercontent.com/FFmpeg/FFmpeg/n8.1.1/COPYING.GPLv3'))
-    manifest = {'purpose':'Private GitHub prerelease testing; third-party licenses apply',
+    manifest = {'purpose':'GitHub prerelease testing; third-party licenses apply',
                 'yt-dlp':tag,'yt-dlp-source':f'https://github.com/yt-dlp/yt-dlp/tree/{tag}',
                 'ffmpeg-source':'https://github.com/FFmpeg/FFmpeg/tree/n8.1.1',
                 'ffmpeg-build':'https://www.gyan.dev/ffmpeg/builds/',

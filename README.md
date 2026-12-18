@@ -12,7 +12,7 @@
 
 ## 使用 Windows 執行檔
 
-取得上述 Release 的完整 ZIP。儲存庫為 Private，需受邀並登入有權限的 GitHub 帳號才能下載。不需安裝 Python、FFmpeg 或本機 AI 模型。不要只下載原始碼 ZIP 或單獨複製 exe。
+取得上述 Release 的完整 ZIP。儲存庫為 Public，可直接從 Release 下載完整 Windows ZIP。不需安裝 Python、FFmpeg 或本機 AI 模型。不要只下載原始碼 ZIP 或單獨複製 exe。
 
 1. 完整解壓 ZIP，將整個資料夾放在有寫入權限的位置，例如「下載」。
 2. 建立自己的 [Groq API Key](https://console.groq.com/keys)，啟動工具並貼上金鑰。
