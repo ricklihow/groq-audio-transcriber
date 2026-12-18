@@ -23,7 +23,7 @@ def main():
     parser.add_argument('--asset',action='append',required=True,help='LOCAL_PATH=REMOTE_NAME')
     args=parser.parse_args()
     commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
-    if subprocess.check_output(['git','status','--porcelain'],text=True).strip():
+    if subprocess.check_output(['git','status','--porcelain','--untracked-files=no'],text=True).strip():
         raise RuntimeError('Working tree must be clean before publishing')
     credentials=subprocess.run(['git','credential','fill'],input='protocol=https\nhost=github.com\n\n',
         capture_output=True,text=True,check=True)

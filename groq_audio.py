@@ -16,9 +16,12 @@ from tkinter import filedialog, messagebox, ttk
 from groq_limits import RateLimitController, limit_info
 from credential_store import load_key, save_key, delete_key
 from usage_modes import USAGE_MODES, DEFAULT_USAGE
+from playlist_jobs import run_playlist
+from text_output import traditional, OUTPUT_FORMAT
+from output_names import titled_output, rename_output
 from media_pipeline import (CHUNK_SECONDS, PIPELINE, Cancelled, check_cancel, command,
     download_youtube, file_digest, inspect_youtube, media_duration, merge_chunks,
-    prepare_chunk, save_json, tool, youtube_url)
+    prepare_chunk, save_json, tool, youtube_url, playlist_url, inspect_playlist)
 
 BASE = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 API = 'https://api.groq.com/openai/v1/'
@@ -297,7 +300,7 @@ def segment_stamp(segment):
     return f'[{start:.2f}–{end:.2f} 秒]'
 
 
-def original_transcript(transcript):
+def original_transcript(transcript, chinese=False):
     segments=transcript.get('segments')
     if not isinstance(segments,list) or not segments:
         raise RuntimeError('辨識回應缺少段落時間戳，原始回應已保存在 transcription.json，未產生無時間戳的原文。')
@@ -307,7 +310,8 @@ def original_transcript(transcript):
             raise RuntimeError('原文段落格式異常，原始回應已保留。')
         stamp=segment_stamp(segment)
         flags=review_flags(segment,transcript['duration'])
-        lines.append(stamp+('【待核對】' if flags else '')+'\n'+segment['text'])
+        text = traditional(segment['text']) if chinese else segment['text']
+        lines.append(stamp+('【待核對】' if flags else '')+'\n'+text)
     return '\n\n'.join(lines)
 
 
@@ -357,9 +361,9 @@ def run_youtube_job(info, key, events, model, mode, cancel, usage_mode=DEFAULT_U
     run_job(path, key, events, model, mode, cancel, info, usage_mode)
 
 
-def run_job(path, key, events, model, mode=DEFAULT_MODE, cancel=None, source_info=None, usage_mode=DEFAULT_USAGE):
+def run_job(path, key, events, model, mode=DEFAULT_MODE, cancel=None, source_info=None, usage_mode=DEFAULT_USAGE, controller=None):
     previous_controller=getattr(REQUEST_STATE,'controller',None)
-    REQUEST_STATE.controller=RateLimitController(events,cancel,usage_mode=usage_mode)
+    REQUEST_STATE.controller=controller or RateLimitController(events,cancel,usage_mode=usage_mode)
     try:
         if not path.is_file():
             raise RuntimeError('找不到音檔。')
@@ -371,6 +375,16 @@ def run_job(path, key, events, model, mode=DEFAULT_MODE, cancel=None, source_inf
         shared_output = output
         if PROFILES[mode][0] != 'chinese-only-v1' and usage_mode != DEFAULT_USAGE:
             output = Path(str(output) + '-' + USAGE_MODES[usage_mode]['id'])
+        if source_info:
+            language = {'zh':'中文逐字稿','en':'英翻中','ja':'日翻中','ko':'韓翻中','es':'西翻中'}[PROFILES[mode][2]]
+            model_label = '完整版' if model=='whisper-large-v3' else 'Turbo'
+            usage_label = {'economy':'節省','balanced':'均衡','thorough':'深入'}[USAGE_MODES[usage_mode]['id']]
+            legacy_shared,legacy_output = shared_output,output
+            shared_output = titled_output(legacy_shared,source_info['title'],language,model_label,'轉錄' if PROFILES[mode][2]=='zh' else '節省')
+            output = shared_output if legacy_shared==legacy_output else titled_output(legacy_output,source_info['title'],language,model_label,usage_label)
+            rename_output(legacy_shared,shared_output,BASE/'outputs')
+            if legacy_output!=legacy_shared:
+                rename_output(legacy_output,output,BASE/'outputs')
         output.mkdir(parents=True, exist_ok=True)
         REQUEST_STATE.controller.folder=output
         if source_info:
@@ -396,7 +410,7 @@ def run_job(path, key, events, model, mode=DEFAULT_MODE, cancel=None, source_inf
         if shared_output != output and not (shared_output/'transcription.json').exists():
             shared_output.mkdir(parents=True, exist_ok=True)
             save_json(shared_output/'transcription.json', transcript)
-        (output / 'original.txt').write_text(original_transcript(transcript), encoding='utf-8')
+        (output / 'original.txt').write_text(original_transcript(transcript, PROFILES[mode][2]=='zh'), encoding='utf-8')
         check_cancel(cancel)
         if PROFILES[mode][0] == 'chinese-only-v1':
             # Raw ASR only: never send this transcript to a text model.
@@ -404,13 +418,14 @@ def run_job(path, key, events, model, mode=DEFAULT_MODE, cancel=None, source_inf
             for source in transcript.get('segments', []):
                 flags = review_flags(source, transcript['duration'])
                 stamp = segment_stamp(source)
-                lines.append(stamp + ('【待核對】' if flags else '') + '\n' + source['text'])
+                lines.append(stamp + ('【待核對】' if flags else '') + '\n' + traditional(source['text']))
                 if flags:
                     report.append({'id': source['id'], 'start': source['start'], 'end': source['end'],
                                    'original': source['text'], 'flags': flags})
-            (output / 'transcript.txt').write_text('\n\n'.join(lines) if lines else text, encoding='utf-8')
+            (output / 'transcript.txt').write_text('\n\n'.join(lines) if lines else traditional(text), encoding='utf-8')
             (output / 'review_flags.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
-            events.put('中文逐字稿已保存；未呼叫翻譯或校訂模型。')
+            save_json(output / 'output_format.json', {'version':OUTPUT_FORMAT})
+            events.put('繁體中文逐字稿已保存；本機繁簡轉換，未呼叫翻譯或校訂模型。')
             events.put(('done', str(output)))
             return
         segments = transcript.get('segments')
@@ -447,17 +462,19 @@ def run_job(path, key, events, model, mode=DEFAULT_MODE, cancel=None, source_inf
         for source, target in zip(segments, revised):
             flags = review_flags(source, transcript['duration'])
             if target.get('uncertain'):
-                flags.append('模型提出疑義：' + str(target['uncertain']))
+                flags.append('模型提出疑義：' + traditional(str(target['uncertain'])))
             stamp = segment_stamp(source)
-            lines.append(stamp + ('【待核對】' if flags else '') + '\n' + target['text'])
-            parallel.append(stamp + ('【待核對】' if flags else '') + '\n原文：' + source['text'] + '\n繁中：' + target['text'])
+            translated_text = traditional(target['text'])
+            lines.append(stamp + ('【待核對】' if flags else '') + '\n' + translated_text)
+            parallel.append(stamp + ('【待核對】' if flags else '') + '\n原文：' + source['text'] + '\n繁中：' + translated_text)
             if flags:
                 report.append({'id': source['id'], 'start': source['start'], 'end': source['end'],
-                               'original': source['text'], 'revised': target['text'], 'flags': flags})
+                               'original': source['text'], 'revised': translated_text, 'flags': flags})
         (output / 'transcript_zh-TW.txt').write_text('\n\n'.join(lines), encoding='utf-8')
         (output / 'bilingual.txt').write_text('\n\n'.join(parallel), encoding='utf-8')
         (output / 'review_flags.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
         (output / 'revision_usage.json').write_text(json.dumps(usages, indent=2), encoding='utf-8')
+        save_json(output / 'output_format.json', {'version':OUTPUT_FORMAT})
         events.put(('done', str(output)))
     except Exception as exc:
         # Do not display request objects, headers, or arbitrary credential-bearing data.
@@ -469,11 +486,11 @@ def run_job(path, key, events, model, mode=DEFAULT_MODE, cancel=None, source_inf
 
 def main():
     root = tk.Tk()
-    root.title('Groq Audio v0.2 beta.9 — 五語音檔轉錄與翻譯')
+    root.title('Groq Audio v0.2 beta.13 — YouTube 下載修正')
     root.geometry('820x900')
     frame = ttk.Frame(root, padding=20)
     frame.pack(fill='both', expand=True)
-    ttk.Label(frame, text='公開單支 YouTube 影片或本機影音檔；音訊與翻譯用文字會送至 Groq。').pack(anchor='w')
+    ttk.Label(frame, text='公開 YouTube 影片／播放清單或本機影音檔；音訊與翻譯文字會送至 Groq。').pack(anchor='w')
     ttk.Label(frame, text='Groq API Key（自動記住於此 Windows 使用者）').pack(anchor='w', pady=(16, 4))
     key_value = tk.StringVar()
     key_input = ttk.Entry(frame, textvariable=key_value, show='*', width=90)
@@ -527,7 +544,8 @@ def main():
     forget_button.pack(side='right')
     ttk.Label(frame, text='來源（長檔自動分段；不支援登入、會員、直播或 DRM）').pack(anchor='w', pady=(12, 4))
     source_var = tk.StringVar(value='本機檔案')
-    ttk.Combobox(frame, textvariable=source_var, values=('本機檔案', 'YouTube 網址'), state='readonly', width=25).pack(anchor='w')
+    source_options = ('本機檔案', 'YouTube 網址', 'YouTube 播放清單')
+    ttk.Combobox(frame, textvariable=source_var, values=source_options, state='readonly', width=25).pack(anchor='w')
     ttk.Label(frame, text='本機音訊／影片路徑').pack(anchor='w', pady=(8, 4))
     file_var = tk.StringVar(value='')
     ttk.Entry(frame, textvariable=file_var).pack(fill='x')
@@ -537,7 +555,7 @@ def main():
             file_var.set(selected)
             source_var.set('本機檔案')
     ttk.Button(frame, text='選擇音檔', command=browse).pack(anchor='w', pady=5)
-    ttk.Label(frame, text='YouTube 公開影片網址（先讀取資訊，再開始）').pack(anchor='w', pady=(8, 4))
+    ttk.Label(frame, text='YouTube 公開影片／清單網址（清單請先選「YouTube 播放清單」）').pack(anchor='w', pady=(8, 4))
     url_var = tk.StringVar()
     ttk.Entry(frame, textvariable=url_var).pack(fill='x')
     preview_button = ttk.Button(frame, text='讀取 YouTube 資訊', command=lambda: preview())
@@ -572,8 +590,9 @@ def main():
         usage_select.configure(state='disabled' if busy else 'readonly')
         cancel_button.configure(state='normal' if busy else 'disabled')
     def preview():
+        is_playlist = source_var.get() == 'YouTube 播放清單'
         try:
-            url = youtube_url(url_var.get())
+            url = playlist_url(url_var.get()) if is_playlist else youtube_url(url_var.get())
         except ValueError as exc:
             messagebox.showerror('網址無效', str(exc))
             return
@@ -583,7 +602,7 @@ def main():
         status.set('正在讀取 YouTube 片名與長度，尚未下載或呼叫 Groq…')
         def work():
             try:
-                events.put(('preview', inspect_youtube(BASE, url, cancel)))
+                events.put(('preview', inspect_playlist(BASE,url,cancel) if is_playlist else inspect_youtube(BASE, url, cancel)))
             except Exception as exc:
                 events.put(('cancelled' if isinstance(exc, Cancelled) else 'error', str(exc)))
         threading.Thread(target=work, daemon=True).start()
@@ -592,19 +611,22 @@ def main():
         if not key:
             messagebox.showerror('缺少金鑰', '請先貼上 Groq API Key。')
             return
-        is_youtube = source_var.get() == 'YouTube 網址'
+        is_playlist = source_var.get() == 'YouTube 播放清單'
+        is_youtube = source_var.get() in ('YouTube 網址','YouTube 播放清單')
         if is_youtube:
             try:
-                url = youtube_url(url_var.get())
+                url = playlist_url(url_var.get()) if is_playlist else youtube_url(url_var.get())
             except ValueError as exc:
                 messagebox.showerror('網址無效', str(exc))
                 return
             info = state['info']
-            if not info or info['url'] != url:
+            if not info or info['url'] != url or (info.get('kind')=='playlist') != is_playlist:
                 messagebox.showinfo('請先讀取影片資訊', '請按「讀取 YouTube 資訊」，確認片名與長度後再開始。')
                 return
+            summary = (f"清單含 {info['listed_count']} 項（重複 {info['duplicates']} 項合併）。\n將依序下載與處理，整批使用目前語言／用量模式。\n各片實際長度將於處理前查詢，總費用未知。"
+                       if is_playlist else f"長度：約 {info['duration']/60:.1f} 分鐘\n預估 {info['chunks']} 個音訊段落。")
             if not messagebox.askyesno('確認下載並送往 Groq',
-                f"{info['title']}\n長度：約 {info['duration']/60:.1f} 分鐘\n預估 {info['chunks']} 個音訊段落。\n\n確認你有權處理此內容。下載後音訊會送往 Groq，使用你的帳號額度；不會因分段而免除總時數限制。是否開始？"):
+                f"{info['title']}\n{summary}\n\n確認你有權處理此內容。音訊會送往 Groq，使用你的帳號額度。是否開始？"):
                 return
         else:
             path = Path(file_var.get().strip().strip('"'))
@@ -616,7 +638,11 @@ def main():
             return
         cancel.clear()
         set_busy(True)
-        if is_youtube:
+        if is_playlist:
+            args = (BASE,dict(info),key,events,model_var.get(),mode_var.get(),cancel,usage_var.get(),
+                    inspect_youtube,download_youtube,run_job)
+            target = run_playlist
+        elif is_youtube:
             args = (dict(info), key, events, model_var.get(), mode_var.get(), cancel, usage_var.get())
             target = run_youtube_job
         else:
@@ -685,9 +711,14 @@ def main():
                         return
                     if kind == 'preview':
                         state['info'] = value
-                        video_label.set(f"{value['title']}｜約 {value['duration']/60:.1f} 分鐘｜約 {value['chunks']} 段")
-                        source_var.set('YouTube 網址')
+                        is_playlist = value.get('kind')=='playlist'
+                        video_label.set(f"{value['title']}｜{value['listed_count']} 項｜重複合併 {value['duplicates']} 項；各片長度於處理前確認。" if is_playlist else f"{value['title']}｜約 {value['duration']/60:.1f} 分鐘｜約 {value['chunks']} 段")
+                        source_var.set('YouTube 播放清單' if is_playlist else 'YouTube 網址')
                         status.set('影片資訊已讀取。選好語言模式後按開始，才會下載及轉錄。')
+                    elif kind == 'playlist_done':
+                        message = f"清單處理結束：完成 {value['done']} 支，略過 {value['skipped']} 支。\n進度與報告：{value['folder']}"
+                        status.set(message)
+                        messagebox.showinfo('清單處理結束',message)
                     elif kind == 'done':
                         status.set('完成！結果資料夾：\n' + value)
                         messagebox.showinfo('已完成', '處理結果已儲存：\n' + value)
@@ -711,7 +742,8 @@ def main():
                       'key_masked': key_input.cget('show') == '*',
                       'default_model': model_var.get(), 'modes': list(PROFILES),
                       'audio_initially_blank': not file_var.get(),
-                      'version': '0.2-beta.9', 'youtube_input': True,
+                      'version': '0.2-beta.13', 'youtube_input': True, 'source_options':list(source_options),
+                      'traditional_conversion':traditional('简体中文转换测试') == '簡體中文轉換測試',
                       'usage_modes':list(USAGE_MODES), 'default_usage':usage_var.get(),
                       'portable_tools': {name: Path(tool(BASE, name)).is_file() for name in ('yt-dlp','ffmpeg','ffprobe','node')},
                       'controls_fit_window': limits_button.winfo_rooty() + limits_button.winfo_height() <= root.winfo_rooty() + root.winfo_height(),

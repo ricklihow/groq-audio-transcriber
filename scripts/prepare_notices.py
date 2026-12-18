@@ -4,8 +4,10 @@ import subprocess
 import sys
 import urllib.request
 from pathlib import Path
+from prepare_text_notices import main as prepare_text_notices
 
 root=Path(__file__).resolve().parent.parent
+prepare_text_notices()
 package=root/'dist/GroqAudio-v0.2-beta'
 notices=package/'third-party'
 python_root=Path(sys.base_prefix)

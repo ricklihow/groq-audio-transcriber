@@ -88,6 +88,51 @@ def downloader_args(base):
             '--js-runtimes', 'node:' + tool(base, 'node')]
 
 
+def playlist_url(value):
+    import re
+    parsed = urlparse(value.strip())
+    if (parsed.scheme not in ('http', 'https') or parsed.username or parsed.password or parsed.port
+            or (parsed.hostname or '').lower() not in ('youtube.com','www.youtube.com','m.youtube.com','music.youtube.com')
+            or parsed.path not in ('/playlist','/watch')):
+        raise ValueError('請輸入 YouTube 播放清單網址（需包含 list=）。')
+    playlist_id = parse_qs(parsed.query).get('list', [''])[0]
+    if not re.fullmatch(r'[A-Za-z0-9_-]{10,128}', playlist_id) or playlist_id.startswith('RD'):
+        raise ValueError('請使用固定的公開播放清單，不支援動態 Mix、頻道或搜尋頁。')
+    return 'https://www.youtube.com/playlist?list=' + playlist_id
+
+
+def inspect_playlist(base, url, cancel=None):
+    import re
+    url = playlist_url(url)
+    args = [arg for arg in downloader_args(base) if arg != '--no-playlist']
+    data = json.loads(command(args + ['--yes-playlist','--flat-playlist','--dump-single-json',
+        '--skip-download', url], cancel, 600))
+    if not isinstance(data,dict) or not isinstance(data.get('entries'),list) or not data['entries']:
+        raise RuntimeError('播放清單為空、無法讀取，或需要登入。')
+    entries, seen, duplicates = [], set(), 0
+    for index, raw in enumerate(data['entries'],1):
+        check_cancel(cancel)
+        raw = raw if isinstance(raw,dict) else {}
+        video_id = raw.get('id','')
+        valid = isinstance(video_id,str) and re.fullmatch(r'[A-Za-z0-9_-]{11}',video_id)
+        if valid and video_id in seen:
+            duplicates += 1
+            continue
+        if valid: seen.add(video_id)
+        reason = ''
+        if not valid or raw.get('availability') not in (None,'public'):
+            reason = '影片無法公開存取、已刪除或缺少影片識別碼。'
+        if raw.get('is_live') or raw.get('live_status') in ('is_live','is_upcoming','post_live'):
+            reason = '不支援直播、預定直播或尚在處理的直播回放。'
+        entries.append({'index':index,'id':video_id if valid else None,
+            'title':str(raw.get('title') or video_id or '無法存取的影片'),
+            'url':'https://www.youtube.com/watch?v='+video_id if valid else None,
+            'skip_reason':reason})
+    return {'kind':'playlist','url':url,'id':parse_qs(urlparse(url).query)['list'][0],
+            'title':str(data.get('title') or 'YouTube 播放清單'), 'entries':entries,
+            'duplicates':duplicates, 'listed_count':len(data['entries'])}
+
+
 def inspect_youtube(base, url, cancel=None):
     url = youtube_url(url)
     info = json.loads(command(downloader_args(base) + ['--dump-single-json', '--skip-download', url], cancel, 120))
@@ -122,9 +167,31 @@ def download_youtube(base, info, events, cancel=None):
     check_cancel(cancel)
     events.put('正在下載音訊（不下載高畫質影片），請稍候…')
     # Prefer audio-only. A combined low-resolution stream is a fallback only.
-    command(downloader_args(base) + ['--no-progress', '--restrict-filenames',
+    args = downloader_args(base) + ['--no-progress', '--restrict-filenames',
         '--max-filesize', '2G', '--match-filters', '!is_live & !is_upcoming',
-        '-f', 'bestaudio/best', '-o', str(cache / 'audio.%(ext)s'), info['url']], cancel, 3600)
+        '-f', 'bestaudio/best', '-o', str(cache / 'audio.%(ext)s')]
+    try:
+        command(args + [info['url']], cancel, 3600)
+    except Cancelled:
+        raise
+    except RuntimeError as exc:
+        import re
+        if not re.search(r'HTTP(?: Error)?\s+403\b',str(exc),re.I):
+            raise
+        check_cancel(cancel)
+        events.put('YouTube 回傳 403；正在重新取得音訊連結並檢查可下載格式（僅重試一次，尚未呼叫 Groq）。')
+        try:
+            command(args + ['--check-formats','--no-continue',info['url']], cancel, 3600)
+        except Cancelled:
+            raise
+        except RuntimeError as retry_error:
+            save_json(cache/'download_error.json',{'video_id':info['id'],
+                'stage':'youtube_audio_download','first_error':'HTTP 403',
+                'format_check_retry':'failed','groq_called':False})
+            raise RuntimeError('YouTube 音訊下載仍失敗（首次回傳 HTTP 403，已重新取得連結並檢查格式）。\n'
+                '這是 YouTube 下載階段的拒絕或連線問題，尚未送往 Groq，並非 Groq API Key／額度錯誤。\n'
+                '請稍後重試，或使用你有權取得的本機音檔。若持續失敗，請提供影片網址以便檢查。\n'
+                '重試結果：'+str(retry_error)) from None
     files = [p for p in cache.glob('audio.*') if p.suffix not in ('.part', '.ytdl', '.tmp')]
     if len(files) != 1 or not files[0].stat().st_size:
         raise RuntimeError('音訊下載未完整完成。請確認影片可公開存取，或改用本機檔案。')

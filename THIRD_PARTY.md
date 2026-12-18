@@ -6,6 +6,7 @@ v0.2 主程式透過獨立程序呼叫以下元件，不要求使用者另裝 Py
 - FFmpeg / FFprobe：本機 Gyan 8.1.1 full build，以 `--enable-gpl --enable-version3` 建置，非純 LGPL 版本。https://www.gyan.dev/ffmpeg/builds/
 - Node.js 24.22.1：供 YouTube JavaScript challenge 使用；包含其第三方授權，見測試包的 `third-party/node-LICENSE.txt`。https://nodejs.org/
 - Python、Tcl/Tk、PyInstaller：主程式執行環境由 PyInstaller 打包。https://pyinstaller.org/
+- opencc-python-reimplemented 0.1.7：本機繁簡轉換與 OpenCC 字典（Apache-2.0）；授權隨附於 `third-party/OpenCC-LICENSE.txt`。https://github.com/yichen0831/opencc-python
 
 測試包附元件版本、SHA-256 與授權文字，存於 `third-party`；另有 `SOURCE_LINKS.md` 提供二進位元件的上游來源、對應版本及建置資訊。此版供私人 GitHub 儲存庫的受邀使用者測試。
 
