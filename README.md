@@ -4,9 +4,9 @@
 
 ## v0.2 Windows 測試版
 
-目前 Windows 測試版為 **v0.2.0-beta.13**，支援公開 YouTube 單支影片／播放清單、本機長影音檔、中／英／日／韓／西五語、繁體中文文字輸出、時間戳、影片標題命名、API Key 記憶與三種用量模式。下載元件已更新，並加入 YouTube HTTP 403 單次重試。
+目前 Windows 測試版為 **v0.2.0-beta.14**，支援公開 YouTube 單支影片／播放清單、本機長影音檔、中／英／日／韓／西五語、繁體中文文字輸出、時間戳、影片標題命名、API Key 記憶與三種用量模式。下載元件已更新，並加入 YouTube HTTP 403 單次重試；beta.14 修正 Windows 進度存檔，加入鎖定重試與遺留暫存恢復。
 
-**[前往 Release 下載完整 Windows ZIP](https://github.com/ricklihow/groq-audio-transcriber/releases/tag/v0.2.0-beta.13)**。解壓後執行 `GroqAudio.exe`，保留旁邊的 `bin` 與 `third-party`。不需安裝 Python、FFmpeg 或 Node.js。詳細流程與限制見 [v0.2 測試說明](V02_LOCAL_TEST.md)。
+**[前往 Release 下載完整 Windows ZIP](https://github.com/ricklihow/groq-audio-transcriber/releases/tag/v0.2.0-beta.14)**。解壓後執行 `GroqAudio.exe`，保留旁邊的 `bin` 與 `third-party`。不需安裝 Python、FFmpeg 或 Node.js。詳細流程與限制見 [v0.2 測試說明](V02_LOCAL_TEST.md)。
 
 第一次使用 Groq？將 [AI 逐步設定指南](AI_SETUP_GUIDE.md) 交給自己的 AI Agent，它會帶你完成帳號註冊、建立 API Key 與第一次轉錄；不需要把金鑰傳給 AI。
 
@@ -111,7 +111,7 @@ exe 的發行與銷售方式由維護者另行安排，不要連同私人音檔�
 
 清單可能很長，總長度與費用在列出清單時尚未完整取得；每片處理前會再次查詢公開狀態與長度。下載音訊會留在 `downloads`，清單越長可能使用越多磁碟空間，可在工作結束後清除下載暫存。混合多語言清單請依語言分開處理，目前整批採同一語言。
 
-目前 Windows 測試版 Release 為 `v0.2.0-beta.13`，包含本節功能。
+目前 Windows 測試版 Release 為 `v0.2.0-beta.14`，包含本節功能。
 
 
 ## 繁體中文輸出（本機 beta.11 起）
@@ -120,7 +120,7 @@ exe 的發行與銷售方式由維護者另行安排，不要連同私人音檔�
 
 原始 `transcription.json` 與翻譯快取保留模型實際回應，可能仍有簡體字。既有文字結果不批次覆寫；重新執行相同來源／模型／語言／用量模式時，沿用完整快取重新匯出繁體文字。播放清單會建立新版輸出格式的進度索引，逐片沿用既有快取；若下載暫存已清除，可能需重新下載音訊以核對來源，但完整辨識／翻譯快取仍可使用。繁簡轉換可能有同形歧義，仍需回聽核對。
 
-目前 Windows 測試版 Release 為 `v0.2.0-beta.13`，包含本節功能。
+目前 Windows 測試版 Release 為 `v0.2.0-beta.14`，包含本節功能。
 
 
 ## 影片標題命名（本機 beta.12 起）
@@ -131,7 +131,7 @@ YouTube 結果資料夾以影片標題開頭，例如 `影片標題【中文逐�
 
 開發者可用 `.build-venv/Scripts/python.exe scripts/rename_outputs.py --base dist/GroqAudio-v0.2-beta` 預覽既有資料夾整理，確認後加 `--apply` 套用；只處理有影片標題紀錄的舊格式結果，無需網路或 Groq API。
 
-目前 Windows 測試版 Release 為 `v0.2.0-beta.13`，包含本節功能。
+目前 Windows 測試版 Release 為 `v0.2.0-beta.14`，包含本節功能。
 
 
 ## YouTube HTTP 403 修正（本機 beta.13）
@@ -142,4 +142,13 @@ YouTube 結果資料夾以影片標題開頭，例如 `影片標題【中文逐�
 
 開發者可執行 `.build-venv/Scripts/python.exe scripts/update_downloader.py --apply` 更新下載元件，會核對官方校驗值並更新隨附來源與授權紀錄；之後需重新製作 ZIP。更新不變動 outputs。
 
-目前 Windows 測試版 Release 為 `v0.2.0-beta.13`，包含本節功能。
+目前 Windows 測試版 Release 為 `v0.2.0-beta.14`，包含本節功能。
+
+
+## Windows 存檔與進度恢復（本機 beta.14）
+
+原先固定使用 `.json.tmp`，替換正式檔案時可能遇到 Windows 存取拒絕。beta.14 改用唯一暫存檔名，關閉並同步檔案後再原子替換；遇到存取／共用鎖定錯誤會短暫重試（最多 6 次，等待總計約 2.5 秒）。持續失敗會保留原正式檔與新暫存檔，並提示可採取的操作，不會直接刪掉正式進度檔。
+
+重新執行相同任務時，翻譯會驗證並讀回遺留的舊 `.json.tmp`、新版唯一暫存檔及完整回應，僅恢復格式與段落 ID 正確的資料，避免重送已完成的段落。正式進度的既有段落優先。不要刪除失敗時留下的暫存檔。磁碟空間不足等其他錯誤不會當成短期檔案鎖定反覆重試；永久權限問題仍需修正資料夾權限或移至可寫入位置。
+
+54 項測試通過；本機錯誤樣本的 20 段暫存翻譯已驗證可恢復，未呼叫 Groq API。本節修正已納入 beta.14 Windows 測試版 Release。

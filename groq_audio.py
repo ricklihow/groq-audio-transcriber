@@ -21,7 +21,7 @@ from text_output import traditional, OUTPUT_FORMAT
 from output_names import titled_output, rename_output
 from media_pipeline import (CHUNK_SECONDS, PIPELINE, Cancelled, check_cancel, command,
     download_youtube, file_digest, inspect_youtube, media_duration, merge_chunks,
-    prepare_chunk, save_json, tool, youtube_url, playlist_url, inspect_playlist)
+    prepare_chunk, save_json, tool, youtube_url, playlist_url, inspect_playlist, json_recovery_files)
 
 BASE = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 API = 'https://api.groq.com/openai/v1/'
@@ -241,28 +241,33 @@ def revise_segments(segments, key, mode=DEFAULT_MODE, reply_cache=None):
     if partial_cache == reply_cache:
         partial_cache = reply_cache.with_name('partial_' + reply_cache.name)
     recovered, usages = {}, {}
-    if partial_cache.exists():
-        state = json.loads(partial_cache.read_text(encoding='utf-8'))
-        for record in recover_valid_segments(state,segments,mode):
-            recovered[record['id']] = record
-        usages = state.get('usage_records', {})
-    def absorb_reply():
-        if not reply_cache.exists():
-            return
+    for candidate in json_recovery_files(partial_cache):
         try:
-            raw = reply_cache.read_text(encoding='utf-8')
-            reply = json.loads(raw)
-            if not isinstance(reply,dict):
-                return
-            usage = reply.get('usage', {})
-            if isinstance(usage,dict):
-                usages[hashlib.sha256(raw.encode()).hexdigest()] = usage
-            if reply.get('finish_reason') == 'stop':
-                value = json.loads(reply.get('content',''))
-                for record in recover_valid_segments(value,segments,mode):
-                    recovered.setdefault(record['id'],record)
-        except (ValueError, TypeError):
-            pass
+            state = json.loads(candidate.read_text(encoding='utf-8'))
+        except (ValueError,OSError):
+            if candidate==partial_cache: raise
+            continue
+        if not isinstance(state,dict): continue
+        for record in recover_valid_segments(state,segments,mode):
+            recovered.setdefault(record['id'],record)
+        records=state.get('usage_records', {})
+        if isinstance(records,dict):
+            for key_hash,usage in records.items(): usages.setdefault(key_hash,usage)
+    def absorb_reply():
+        for candidate in json_recovery_files(reply_cache):
+            try:
+                raw = candidate.read_text(encoding='utf-8')
+                reply = json.loads(raw)
+                if not isinstance(reply,dict): continue
+                usage = reply.get('usage', {})
+                if isinstance(usage,dict):
+                    usages[hashlib.sha256(raw.encode()).hexdigest()] = usage
+                if reply.get('finish_reason') == 'stop':
+                    value = json.loads(reply.get('content',''))
+                    for record in recover_valid_segments(value,segments,mode):
+                        recovered.setdefault(record['id'],record)
+            except (ValueError, TypeError, OSError):
+                pass
     absorb_reply()
     pending = [s for s in segments if s['id'] not in recovered]
     for part in revision_parts(pending,mode):
@@ -486,7 +491,7 @@ def run_job(path, key, events, model, mode=DEFAULT_MODE, cancel=None, source_inf
 
 def main():
     root = tk.Tk()
-    root.title('Groq Audio v0.2 beta.13 — YouTube 下載修正')
+    root.title('Groq Audio v0.2 beta.14 — 進度存檔與恢復修正')
     root.geometry('820x900')
     frame = ttk.Frame(root, padding=20)
     frame.pack(fill='both', expand=True)
@@ -742,7 +747,7 @@ def main():
                       'key_masked': key_input.cget('show') == '*',
                       'default_model': model_var.get(), 'modes': list(PROFILES),
                       'audio_initially_blank': not file_var.get(),
-                      'version': '0.2-beta.13', 'youtube_input': True, 'source_options':list(source_options),
+                      'version': '0.2-beta.14', 'youtube_input': True, 'source_options':list(source_options),
                       'traditional_conversion':traditional('简体中文转换测试') == '簡體中文轉換測試',
                       'usage_modes':list(USAGE_MODES), 'default_usage':usage_var.get(),
                       'portable_tools': {name: Path(tool(BASE, name)).is_file() for name in ('yt-dlp','ffmpeg','ffprobe','node')},

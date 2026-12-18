@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -149,9 +150,35 @@ def inspect_youtube(base, url, cancel=None):
 
 def save_json(path, value):
     path = Path(path)
-    temporary = path.with_suffix(path.suffix + '.tmp')
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
-    temporary.replace(path)
+    data = json.dumps(value, ensure_ascii=False, indent=2)
+    # Unique names avoid two writers sharing one .tmp file. Close before replace
+    # on Windows, and leave the completed recovery file if replacement fails.
+    with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=path.parent,
+            prefix=path.name+'.',suffix='.tmp',delete=False) as stream:
+        temporary=Path(stream.name)
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    for attempt in range(6):
+        try:
+            temporary.replace(path)
+            return
+        except OSError as exc:
+            if not isinstance(exc,PermissionError) and getattr(exc,'winerror',None) not in (5,32,33):
+                raise
+            if attempt==5:
+                raise PermissionError(f'Windows 無法更新進度檔 {path.name}（檔案可能被占用或沒有寫入權限）。'
+                    f'已重試並保留原檔；本次資料另存於 {temporary.name}。'
+                    '請關閉會占用此資料夾的程式，再用相同設定重試，勿刪除暫存檔。') from exc
+            time.sleep(min(.1*2**attempt,1))
+
+
+def json_recovery_files(path):
+    path=Path(path)
+    # Prefer committed data. Orphans may fill missing records only.
+    candidates=[path,path.with_suffix(path.suffix+'.tmp')]
+    candidates.extend(sorted(path.parent.glob(path.name+'.*.tmp'),key=lambda p:p.stat().st_mtime,reverse=True))
+    return [p for p in candidates if p.is_file()]
 
 
 def download_youtube(base, info, events, cancel=None):
